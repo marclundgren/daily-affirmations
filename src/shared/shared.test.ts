@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseDocument, previewText } from './markdown';
-import { advance, isComplete } from './follow';
+import { advance, isComplete, Predictor } from './follow';
 import { isDue, streak, dayKey, describeSchedule } from './schedule';
 import type { Affirmation } from './types';
 
@@ -72,4 +72,48 @@ test('completion allows one missed final word after a pause', () => {
   assert.equal(isComplete(targets, 4, true), true);
   assert.equal(isComplete(targets, 3, true), false);
   assert.equal(isComplete(['be', 'calm'], 1, true), false);
+});
+
+test('predictor runs ahead of the recognizer, then yields to it', () => {
+  const p = new Predictor();
+  assert.equal(p.at(0, 10), 0); // Nothing is lit before the first confirmed word.
+  p.observe(2, 1000);
+  assert.equal(p.at(1000, 10), 2);
+  assert.equal(p.at(1400, 10), 3); // ~350ms later the next word is probably being said.
+  assert.equal(p.at(2000, 10), 4); // ...but never more than two words ahead.
+  assert.equal(p.at(2100, 10), 4);
+  p.observe(5, 2200); // The recognizer is ahead of the guess: it wins.
+  assert.equal(p.at(2200, 10), 5);
+});
+
+test('predictor never steps back when a smaller confirmation catches up', () => {
+  const p = new Predictor();
+  p.observe(1, 1000);
+  assert.equal(p.at(1800, 10), 3);
+  p.observe(2, 1850);
+  assert.equal(p.at(1850, 10), 3);
+});
+
+test('predictor withdraws a guess nobody confirms, and waits for the reader to resume', () => {
+  const p = new Predictor();
+  p.observe(3, 1000);
+  assert.equal(p.at(1800, 10), 5);
+  assert.equal(p.at(2900, 10), 3); // Reader stopped: roll back to what was heard.
+  assert.equal(p.at(9000, 10), 3); // And don't guess again until something is heard.
+  p.observe(4, 9500);
+  assert.equal(p.at(9500, 10), 4);
+});
+
+test('predictor never lights the final word on its own', () => {
+  const p = new Predictor();
+  p.observe(3, 1000);
+  assert.equal(p.at(5000, 5), 4);
+});
+
+test('predictor adapts to a faster reader', () => {
+  const p = new Predictor();
+  for (let i = 1; i <= 8; i++) p.observe(i, 1000 + i * 200);
+  p.observe(8, 2600);
+  const base = p.at(2600, 20);
+  assert.equal(p.at(2600 + 220, 20), base + 1); // Well under the 350ms default.
 });

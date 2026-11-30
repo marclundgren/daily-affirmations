@@ -59,3 +59,56 @@ export function advance(targets: string[], cursor: number, transcript: string): 
   }
   return cursor;
 }
+
+/** Words the highlight may run ahead of what the recognizer has confirmed. */
+const MAX_LEAD = 2;
+/** Assumed speaking pace until we've measured the reader's own. */
+const DEFAULT_PACE_MS = 350;
+/** How long a guess may go unconfirmed before we take it back. */
+const ROLLBACK_MS = 1000;
+
+/**
+ * Hides recognizer latency. The recognizer only reports a word some hundreds of milliseconds
+ * after it was said, so the highlight would trail the reader. This extrapolates from the reader's
+ * measured pace to light the next word or two early. Whatever the recognizer confirms wins
+ * (jumping forward if it's ahead of the guess); a guess it doesn't confirm in time is withdrawn.
+ * It only guesses while the reader is evidently mid-flow, and never lights the final word.
+ */
+export class Predictor {
+  private pace = DEFAULT_PACE_MS;
+  private heard = 0;
+  private shown = 0;
+  private since = 0;
+  private extendedAt = 0;
+  private active = false;
+
+  /** Report how many words the recognizer has confirmed so far. */
+  observe(heard: number, now: number): void {
+    if (heard <= this.heard) return;
+    if (this.active) {
+      const sample = (now - this.since) / (heard - this.heard);
+      this.pace = 0.6 * this.pace + 0.4 * Math.min(800, Math.max(150, sample));
+    }
+    this.heard = heard;
+    this.since = now;
+    this.extendedAt = now; // The recognizer is alive, so give its guesses time to land.
+    this.active = true;
+    this.shown = Math.max(this.shown, heard);
+  }
+
+  /** How many words to show as read at `now`, for a document of `length` words. */
+  at(now: number, length: number): number {
+    this.shown = Math.max(this.shown, this.heard);
+    if (!this.active) return this.shown;
+    const want = Math.min(this.heard + Math.min(MAX_LEAD, Math.floor((now - this.since) / this.pace)), length - 1);
+    if (want > this.shown) {
+      this.shown = want;
+      this.extendedAt = now;
+    } else if (this.shown > this.heard && now - this.extendedAt > ROLLBACK_MS) {
+      // Nothing confirmed our guess: the reader paused or went elsewhere. Resume from the truth.
+      this.shown = this.heard;
+      this.active = false;
+    }
+    return this.shown;
+  }
+}

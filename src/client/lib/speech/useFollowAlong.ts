@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Document } from '../../../shared/markdown';
-import { advance, isComplete } from '../../../shared/follow';
+import { advance, isComplete, Predictor } from '../../../shared/follow';
 import { usePrefs } from '../prefs';
 import { browserEngine } from './browserEngine';
 import { deviceEngine } from './deviceEngine';
@@ -28,7 +28,8 @@ export function useFollowAlong(doc: Document, onComplete: () => void) {
   const session = useRef<Transcriber | null>(null);
   const attempt = useRef(0);
   const committed = useRef(0);
-  const shown = useRef(0);
+  const heard = useRef(0);
+  const predictor = useRef(new Predictor());
   const completeRef = useRef(onComplete);
   completeRef.current = onComplete;
 
@@ -43,13 +44,13 @@ export function useFollowAlong(doc: Document, onComplete: () => void) {
     (text: string, isFinal: boolean) => {
       const live = advance(doc.targets, committed.current, text);
       if (isFinal) committed.current = live;
-      // Never move backwards on screen when an in-progress guess is revised.
-      shown.current = Math.max(shown.current, live);
-      setCursor(shown.current);
-      if (isComplete(doc.targets, shown.current, isFinal)) {
+      // Never move backwards when an in-progress guess is revised.
+      heard.current = Math.max(heard.current, live);
+      predictor.current.observe(heard.current, performance.now());
+      setCursor(predictor.current.at(performance.now(), doc.targets.length));
+      if (isComplete(doc.targets, heard.current, isFinal)) {
         // Light every word, including a final one the recognizer may have missed.
-        shown.current = doc.targets.length;
-        setCursor(shown.current);
+        setCursor(doc.targets.length);
         stop();
         completeRef.current();
       }
@@ -95,6 +96,13 @@ export function useFollowAlong(doc: Document, onComplete: () => void) {
   }, [engines, doc, onText, stop]);
 
   useEffect(() => stop, [stop]);
+
+  // Between recognizer updates, keep the highlight moving at the reader's pace (see Predictor).
+  useEffect(() => {
+    if (state !== 'listening') return;
+    const tick = setInterval(() => setCursor(predictor.current.at(performance.now(), doc.targets.length)), 60);
+    return () => clearInterval(tick);
+  }, [state, doc]);
 
   return {
     cursor,
